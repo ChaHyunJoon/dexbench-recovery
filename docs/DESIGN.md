@@ -102,8 +102,8 @@ documented layout, for example right_thumb_cmc_flex = 21.
 
 | Layer | Content | Size (approx.) |
 |---|---|---|
-| base | `nvidia/cuda:12.8.0-devel-ubuntu22.04` (pinned digest, same as RLWRLD's) | 4.7 GB |
-| GR00T env | RLWRLD/DexBench-Isaac-GR00T @ `0acbcf9`, `uv sync --frozen` (Python 3.10) | ~8 GB |
+| base | `nvidia/cuda:12.8.0-devel-ubuntu24.04` (pinned digest, same as NVIDIA's GR00T image) | ~5 GB |
+| GR00T env | NVIDIA/Isaac-GR00T @ `708617f`, `uv sync --frozen` (Python 3.12, torch 2.9, transformers 4.57.3) | ~15 GB |
 | SDK | manifold-sdk @ `0cd216b` (same as the local venv) | small |
 | Cosmos | nvidia/Cosmos-Reason2-2B @ `9ce19a1` (gated; HF cache + refs/main) | 4.9 GB |
 | checkpoint | CSI-Dex/groot-n17-dexbench-multitask @ `4b8ad0e` | 6.9 GB |
@@ -144,7 +144,7 @@ descriptive.
 | # | Risk | Impact | Mitigation / decision needed |
 |---|---|---|---|
 | R1 | **The only public DexBench GR00T checkpoint (CSI-Dex) was trained with two wrist cameras DexBench does not render** | Baseline may score near 0, leaving recovery nothing to recover | Ask RLWRLD or the organisers for the head-camera checkpoint behind Bifrost's hosted GR00T. The adapter already supports it: change only the two `GROOT_CKPT_*` build args. Otherwise accept and report it, and decide black vs `copy:head_left` |
-| R2 | Joint order assumed from documentation, not observed | Scrambled joints → ~0% success | Smoke run logs `q0` per episode; compare with the first dataset frames before full runs |
+| R2 | Joint order assumed from documentation, not observed. Sources disagree: manifold-sdk's `rby1_wuji2_joint_absolute` says left arm, right arm, neck, hands, torso (used here); the CSI-Dex README says its output is "the eval's 62-D action directly" in dataset order (torso, right arm, right hand, ...), probably meaning RLWRLD's own eval harness | Scrambled joints → ~0% success | Smoke run logs `q0` per episode; compare with the first dataset frames before full runs. If Manifold turns out to use dataset order, the fix is one table in `recovery/layout.py` |
 | R3 | Unknown whether the policy container's GPU is billed on top of the simulator's | Each full run could cost ~2× ($72 instead of $36) | Check `charge_cents` / `manifold billing transactions` after the smoke run, before the full runs |
 | R4 | Public ghcr image would redistribute Cosmos-Reason2-2B (NVIDIA Open Model License, gated) and the CSI-Dex weights | Licence | Check the licence terms, or keep the package private and ask Bifrost for pull access |
 | R5 | CI self-check runs on CPU; the GPU/flash-attn path first runs on Manifold | A failed start costs load time | Smoke run first; read `manifold run logs` |
@@ -177,7 +177,7 @@ If R3 shows double billing, steps 4 and 6 don't both fit. Ask for credits first.
 | `recovery/base_policy.py` | `Gr00tPolicy` implemented (in-process, lock, fake-model hook for tests) |
 | `recovery/policy.py` | shadow mode, episode_start/end events with q0 and latency, probe filtering |
 | `recovery/logger.py` | events also to stdout (`RECOVERY_EVENT`) |
-| `recovery/detector.py` | Python 3.10-compatible `StrEnum` |
+| `recovery/detector.py` | `StrEnum` from manifold-sdk (works on Python 3.10+) |
 | `config.py` | real hand indices, GR00T settings, `EXECUTION_STEPS=16` |
 | `docker/Dockerfile`, `docker/fetch_weights.py`, `.dockerignore` | **new**: the image |
 | `.github/workflows/build-image.yml` | **new**: build, self-check, push both tags |

@@ -37,8 +37,8 @@ class HoldPose:
 class Gr00tPolicy:
     """GR00T N1.7 fine-tuned on DexBench, loaded once per process.
 
-    Needs the Isaac-GR00T package (RLWRLD/DexBench-Isaac-GR00T, Python 3.10, Linux,
-    CUDA). It is imported here, not at module level, so the wrapper and its tests
+    Needs the Isaac-GR00T package (NVIDIA/Isaac-GR00T at the commit the checkpoint
+    was trained with, Python 3.12, Linux, CUDA). It is imported here, not at module level, so the wrapper and its tests
     still import on Windows. manifold calls predict from one thread per shard, so
     `_lock` serialises all GPU work.
     """

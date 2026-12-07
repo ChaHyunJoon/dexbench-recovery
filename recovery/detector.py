@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from manifold.lib.compat import StrEnum  # enum.StrEnum is 3.11+; GR00T runs on 3.10
+from manifold.lib.compat import StrEnum  # works on any Python manifold-sdk supports (>=3.10)
 
 import config
 

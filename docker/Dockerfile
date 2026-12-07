@@ -14,8 +14,8 @@
 # Layers go from rarely changed (system, GR00T env, weights) to often changed
 # (wrapper code), so editing the wrapper rebuilds only the last small layers.
 
-# Same base as RLWRLD/DexBench-Isaac-GR00T's own docker/Dockerfile, pinned by digest.
-FROM nvidia/cuda:12.8.0-devel-ubuntu22.04@sha256:54f18e2a8e1b3d03f77b9a6dc905533da46ac93a5513f10e8ba8e560db9fa5ab
+# Same base as NVIDIA/Isaac-GR00T's own docker/Dockerfile at the commit below, pinned by digest.
+FROM nvidia/cuda:12.8.0-devel-ubuntu24.04@sha256:9a8fffc32a955361aa66d754e7a0cda2513052eaf5aaf8f3ba69b80578d1c6a9
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -26,20 +26,24 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git build-essential ffmpeg \
-      python3.10 python3.10-venv python3.10-dev \
+      python3.12 python3.12-venv python3.12-dev \
  && rm -rf /var/lib/apt/lists/* \
  && curl -LsSf https://astral.sh/uv/0.8.14/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
 
-# 2. GR00T inference code at a pinned commit, with its locked dependencies.
-#    Its source is not modified. LFS files and simulator submodules are not needed.
-ARG GR00T_REPO=https://github.com/RLWRLD/DexBench-Isaac-GR00T.git
-ARG GR00T_COMMIT=0acbcf9027240a622371da057dcbb2e86e233b41
+# 2. GR00T inference code at a pinned commit, with its locked dependencies (Python 3.12,
+#    torch 2.9, transformers 4.57.3). Its source is not modified.
+#    This is the commit the CSI-Dex checkpoint was trained with (its README: official
+#    Isaac-GR00T trainer, commit 708617f). Older GR00T code, e.g. RLWRLD's fork at 0acbcf9,
+#    cannot load that checkpoint's processor (unknown `strict_action_padding_mask`).
+#    LFS files are skipped: the only one uv's lock refers to is an aarch64-only wheel.
+ARG GR00T_REPO=https://github.com/NVIDIA/Isaac-GR00T.git
+ARG GR00T_COMMIT=708617f5716c63fc0a327391492ea2b91977ae90
 WORKDIR /opt/gr00t
 RUN git init -q . \
  && git remote add origin "${GR00T_REPO}" \
  && GIT_LFS_SKIP_SMUDGE=1 git fetch -q --depth 1 origin "${GR00T_COMMIT}" \
  && git checkout -q FETCH_HEAD \
- && UV_PYTHON=python3.10 UV_HTTP_TIMEOUT=300 uv sync --frozen --no-install-project --no-cache \
+ && UV_PYTHON=python3.12 UV_PREVIEW=1 UV_HTTP_TIMEOUT=300 uv sync --frozen --no-install-project --no-cache \
  && uv pip install --no-cache --python /opt/gr00t/.venv/bin/python -e . --no-deps
 ENV PATH="/opt/gr00t/.venv/bin:${PATH}" \
     VIRTUAL_ENV=/opt/gr00t/.venv
@@ -71,9 +75,12 @@ RUN python /opt/fetch_weights.py "${GROOT_CKPT_REPO}" --revision "${GROOT_CKPT_R
       --include "*.json" "*.safetensors" "training/dexbench_config.py" "dataset_meta/*" "experiment_cfg/*"
 
 # From here on nothing may reach the network.
+# GROOT_PATCH_MISTRAL is GR00T's own switch: transformers 4.57 asks the Hub whether a
+# tokenizer is Mistral-based even for a local one, which can fail or hang offline.
 ENV HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1 \
-    HF_HUB_DISABLE_TELEMETRY=1
+    HF_HUB_DISABLE_TELEMETRY=1 \
+    GROOT_PATCH_MISTRAL=1
 
 # 5. The wrapper (this repository). Only what serving and the self-check import.
 WORKDIR /app

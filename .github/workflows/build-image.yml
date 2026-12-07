@@ -92,14 +92,15 @@ jobs:
             -t "${{ steps.img.outputs.name }}:${{ inputs.version }}-base" .
           docker image ls
 
+      # --network none: Manifold's container gets no network at load, so prove it.
       - name: Self-check -rec
         run: |
-          docker run --rm -e GROOT_DEVICE=cpu "${{ steps.img.outputs.name }}:${{ inputs.version }}-rec" \
+          docker run --rm --network none -e GROOT_DEVICE=cpu "${{ steps.img.outputs.name }}:${{ inputs.version }}-rec" \
             python tools/selfcheck.py --expect-recovery 1 ${{ inputs.full_selfcheck && '--full' || '' }}
 
       - name: Self-check -base
         run: |
-          docker run --rm "${{ steps.img.outputs.name }}:${{ inputs.version }}-base" \
+          docker run --rm --network none "${{ steps.img.outputs.name }}:${{ inputs.version }}-base" \
             python tools/selfcheck.py --expect-recovery 0 --skip-processor
 
       - name: Push to ghcr
