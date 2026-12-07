@@ -1,0 +1,3 @@
+# Python 3.13 venv (.venv). manifold-sdk is not on PyPI; it is pinned to a GitHub commit.
+manifold-sdk @ https://github.com/bifrostai/manifold-sdk/archive/0cd216b85eae8761645c632507871be926726a2a.tar.gz
+opencv-python

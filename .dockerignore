@@ -1,0 +1,6 @@
+.venv/
+.git/
+logs/
+results/
+__pycache__/
+*.pyc

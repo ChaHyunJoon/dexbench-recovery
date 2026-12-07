@@ -1,0 +1,73 @@
+﻿{
+  "name": "dexbench",
+  "sensors": [
+    {
+      "name": "head_left",
+      "dtype": "uint8",
+      "mount": "scene",
+      "shape": [
+        360,
+        640,
+        3
+      ],
+      "modality": "rgb",
+      "calibration": null,
+      "orientation": "upright",
+      "channel_order": "rgb"
+    },
+    {
+      "name": "head_right",
+      "dtype": "uint8",
+      "mount": "scene",
+      "shape": [
+        360,
+        640,
+        3
+      ],
+      "modality": "rgb",
+      "calibration": null,
+      "orientation": "upright",
+      "channel_order": "rgb"
+    }
+  ],
+  "max_steps": null,
+  "embodiment": {
+    "name": "rby1_wuji2_joint_absolute",
+    "action": {
+      "dof": 62,
+      "kind": "joint",
+      "delta": false,
+      "gripper": null,
+      "arm_count": 1
+    },
+    "proprioception": {
+      "ee_pose": null,
+      "base_pose": null,
+      "joint_pos": {
+        "dof": 62,
+        "gripper": null,
+        "arm_count": 1
+      },
+      "torso_pos": null
+    }
+  },
+  "instruction": true,
+  "action_range": null,
+  "image_format": "raw",
+  "step_seconds": 0.033333,
+  "end_effectors": [
+    {
+      "name": "left",
+      "end_effector_type": "hand"
+    },
+    {
+      "name": "right",
+      "end_effector_type": "hand"
+    }
+  ],
+  "gpu_architectures": [
+    "sm_75",
+    "sm_86",
+    "sm_120"
+  ]
+}
