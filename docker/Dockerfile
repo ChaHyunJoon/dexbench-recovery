@@ -98,6 +98,10 @@ ENV PYTHONPATH=/app \
     EXECUTION_STEPS=16
 EXPOSE 8000
 
+# Fill for the checkpoint's wrist cameras, which DexBench does not render. 0.1.0
+# used black frames and scored 0/80; from 0.1.1 they repeat the left head camera.
+ENV GROOT_MISSING_CAMERA=copy:head_left
+
 # 6. Last layer: the only difference between the -base and -rec tags.
 ARG RECOVERY=1
 ENV RECOVERY=${RECOVERY}

@@ -1,0 +1,113 @@
+# Make a new version of the policy image that differs from an existing one only in
+# its runtime settings (environment variables), without rebuilding it. The new image
+# is `FROM <old tag>` plus ENV lines: it reuses every layer, so the push uploads only
+# a new config and manifest. Use build-image.yml when code or weights change.
+#
+# Example: from 0.1.0 to 0.1.1 with GROOT_MISSING_CAMERA=copy:head_left gives
+#   <name>:0.1.1-base  =  <name>:0.1.0-base + ENV GROOT_MISSING_CAMERA=copy:head_left
+#   <name>:0.1.1-rec   =  <name>:0.1.0-rec  + ENV GROOT_MISSING_CAMERA=copy:head_left
+
+name: derive-policy-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_version:
+        description: "Existing version to start from, e.g. 0.1.0"
+        required: true
+      version:
+        description: "New version, e.g. 0.1.1 (never reuse one: tags become Manifold versions)"
+        required: true
+      missing_camera:
+        description: "GROOT_MISSING_CAMERA for the new version: black or copy:<sensor>"
+        required: true
+        default: "copy:head_left"
+      push:
+        description: "Push to ghcr after the checks pass"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  derive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      # The image is ~35 GB unpacked; same disk setup as build-image.yml.
+      - name: Free disk space; classic Docker store on the larger disk
+        run: |
+          sudo docker image prune --all --force
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" \
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/local/lib/node_modules \
+                      /usr/lib/jvm /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/local/julia*
+          root_free=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
+          mnt_free=$(df --output=avail -BG /mnt 2>/dev/null | tail -1 | tr -dc 0-9)
+          data_root=/var/lib/docker
+          if [ "${mnt_free:-0}" -gt "$root_free" ]; then data_root=/mnt/docker; fi
+          [ -s /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo jq --arg r "$data_root" '. + {"data-root": $r, "features": {"containerd-snapshotter": false}}' \
+            /etc/docker/daemon.json | sudo tee /etc/docker/daemon.json.new >/dev/null
+          sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json
+          sudo systemctl restart docker
+          df -h / /mnt || true
+
+      - name: Image name
+        id: img
+        run: |
+          owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          echo "name=ghcr.io/${owner}/dexbench-recovery" >> "$GITHUB_OUTPUT"
+
+      - name: Check inputs
+        env:
+          CAM: ${{ inputs.missing_camera }}
+        run: |
+          case "$CAM" in black|copy:head_left|copy:head_right) ;; *) echo "unsupported missing_camera: $CAM"; exit 1;; esac
+          test "${{ inputs.from_version }}" != "${{ inputs.version }}" || { echo "version must differ"; exit 1; }
+
+      - name: Pull the source tags
+        run: |
+          docker pull "${{ steps.img.outputs.name }}:${{ inputs.from_version }}-rec"
+          docker pull "${{ steps.img.outputs.name }}:${{ inputs.from_version }}-base"
+
+      - name: Derive the new tags
+        env:
+          CAM: ${{ inputs.missing_camera }}
+        run: |
+          for kind in rec base; do
+            printf 'FROM %s\nENV GROOT_MISSING_CAMERA=%s\n' \
+              "${{ steps.img.outputs.name }}:${{ inputs.from_version }}-$kind" "$CAM" \
+              | docker build --platform linux/amd64 \
+                  --label "org.opencontainers.image.base.name=${{ steps.img.outputs.name }}:${{ inputs.from_version }}-$kind" \
+                  -t "${{ steps.img.outputs.name }}:${{ inputs.version }}-$kind" -
+          done
+          docker image ls
+
+      # --network none: Manifold's container gets no network at load, so prove it.
+      # The -rec check runs the GR00T processor on an observation, so it exercises the camera fill.
+      - name: Self-check -rec
+        env:
+          CAM: ${{ inputs.missing_camera }}
+        run: |
+          docker run --rm --network none -e GROOT_DEVICE=cpu "${{ steps.img.outputs.name }}:${{ inputs.version }}-rec" \
+            python tools/selfcheck.py --expect-recovery 1 | tee selfcheck.log
+          if [ "$CAM" != black ]; then
+            grep -q "\"camera_wrist_left\": \"sensor:${CAM#copy:}\"" selfcheck.log \
+              || { echo "camera fill $CAM not applied"; exit 1; }
+          fi
+
+      - name: Self-check -base
+        run: |
+          docker run --rm --network none "${{ steps.img.outputs.name }}:${{ inputs.version }}-base" \
+            python tools/selfcheck.py --expect-recovery 0 --skip-processor
+
+      - name: Push to ghcr
+        if: ${{ inputs.push }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "${{ steps.img.outputs.name }}:${{ inputs.version }}-rec"
+          docker push "${{ steps.img.outputs.name }}:${{ inputs.version }}-base"
+          echo "Pushed ${{ steps.img.outputs.name }}:${{ inputs.version }}-{rec,base} (from ${{ inputs.from_version }}, GROOT_MISSING_CAMERA=${{ inputs.missing_camera }})" >> "$GITHUB_STEP_SUMMARY"
