@@ -5,8 +5,8 @@
 # with deepspeed and flash-attn), Cosmos-Reason2-2B and the CSI-Dex checkpoint:
 #
 #   image          ghcr.io/chahyunjoon/dexbench-recovery:0.1.1-base
-#   start command  bash -c "git clone https://github.com/ChaHyunJoon/dexbench-recovery /workspace/repo
-#                           && bash /workspace/repo/train/run_gpu.sh; sleep infinity"
+#   start command  bash -c "[ -d /workspace/repo ] || git clone https://github.com/ChaHyunJoon/dexbench-recovery /workspace/repo;
+#                           git -C /workspace/repo pull -q; bash /workspace/repo/train/run_gpu.sh; sleep infinity"
 #   env            HF_TOKEN (write access; RunPod: as a secret), OUT_REPO (e.g. <user>/groot-dexbench-head)
 #   disk           volume >= 120 GB at /workspace; GPU >= 48 GB, CUDA 12.8 driver or newer
 #
