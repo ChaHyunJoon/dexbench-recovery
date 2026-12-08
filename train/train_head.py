@@ -69,13 +69,6 @@ def dry_run(config, n: int) -> None:
         "action": list(mc["action"].modality_keys),
         "action_horizon": len(mc["action"].delta_indices),
     }
-    ckpt_stats = json.loads((Path(config.training.start_from_checkpoint) / "statistics.json").read_text())
-    try:
-        a = np.asarray(processor.statistics[tag]["action"]["right_arm_joints"]["q01"], dtype=float)
-        b = np.asarray(ckpt_stats[tag]["action"]["right_arm_joints"]["q01"], dtype=float)
-        report["stats_equal_checkpoint"] = bool(a.shape == b.shape and np.allclose(a, b))
-    except (KeyError, TypeError) as exc:
-        report["stats_equal_checkpoint"] = f"cannot compare: {exc!r}"
 
     total = sum(p.numel() for p in model.parameters())
     trainable = {}
@@ -105,9 +98,19 @@ def dry_run(config, n: int) -> None:
     report["loss"] = float(loss.detach().float())
     report["forward_backward_s"] = round(time.time() - t0, 1)
     report["modules_with_grad"] = sorted(with_grad)
-    report["ok"] = bool(np.isfinite(report["loss"])) and report["params_trainable"] > 0 and bool(with_grad)
 
+    # The statistics the new checkpoint will ship (processor.save_pretrained is what training saves).
     processor.save_pretrained(out / "processor")
+    tag_value = getattr(tag, "value", tag)
+    saved = json.loads((out / "processor" / "statistics.json").read_text())[tag_value]
+    start = json.loads((Path(config.training.start_from_checkpoint) / "statistics.json").read_text())[tag_value]
+    diffs = [f"{m}/{g}/{k}" for m in start for g in start[m] for k in start[m][g]
+             if not np.allclose(np.asarray(start[m][g][k], float), np.asarray(saved.get(m, {}).get(g, {}).get(k, np.nan), float))]
+    report["stats_equal_checkpoint"] = not diffs if KEEP_STATS else f"{len(diffs)} entries differ (KEEP_CKPT_STATS=0)"
+    if diffs:
+        report["stats_differ"] = diffs[:10]
+    report["ok"] = (bool(np.isfinite(report["loss"])) and report["params_trainable"] > 0 and bool(with_grad)
+                    and (report["stats_equal_checkpoint"] is True or not KEEP_STATS))
     (out / "dry_run.json").write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2), flush=True)
     if not report["ok"]:
