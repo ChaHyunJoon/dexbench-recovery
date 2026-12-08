@@ -9,15 +9,22 @@ For sampled frames of RLWRLD/DexBench-datasets episodes it builds the observatio
 DexBench would send (62 joints in Manifold order, cameras by sensor name), passes it
 through the wrapper's own adapter and the unchanged GR00T policy, and compares the
 first 16 predicted actions with the 16 the dataset recorded. Each frame is predicted
-three times, with the same noise seed, under three wrist-camera settings:
+once per setting, with the same noise seed. For a checkpoint that wants wrist cameras:
 
     wrist   the recorded wrist cameras (what the checkpoint was trained with)
     black   zeros, as image 0.1.0 sent on Manifold
     copy    the left head camera, as image 0.1.1 sends
 
+For a checkpoint that uses only the head cameras (train/dexbench_head_config.py):
+
+    head    the two recorded head cameras, exactly what Manifold sends
+
 "hold" (repeat the current joint positions) is the do-nothing reference. If `wrist`
-is not clearly better than `hold`, the pipeline itself is broken. The gap between
-`wrist` and the other two measures what missing wrist cameras cost.
+(or `head`) is not clearly better than `hold`, the pipeline or the model is broken.
+
+--holdout-every N evaluates only the episodes train/prepare_data.py held out of
+training (episode_index % N == N-1). --model points at another checkpoint directory
+(its training/dexbench_config.py is used as the modality config).
 
 The wrapper code is imported from the image (PYTHONPATH=/app), not from this
 checkout, so what is checked is what Manifold ran.
@@ -65,7 +72,7 @@ def read_frame(path: str, ts: float, h: int, w: int) -> np.ndarray:
 
 
 class Subset:
-    """One task folder of the dataset (LeRobot v3.0), first data and video files only."""
+    """One task folder of the dataset (LeRobot v3.0); only episodes whose files are on disk are used."""
 
     def __init__(self, root: str) -> None:
         import pandas as pd
@@ -88,15 +95,25 @@ class Subset:
         else:  # v3.0 keeps the text as the index
             self.tasks = dict(zip(tasks["task_index"], tasks.index))
 
-    def local(self, ep, col: str) -> bool:
-        return col not in ep or int(ep[col]) == 0
+        # cameras whose videos were downloaded (the head-only training set has no wrist videos)
+        self.cams = [k for k in CAMS if k in self.info["features"] and os.path.isdir(os.path.join(root, "videos", k))]
 
-    def pick(self, per_task: int) -> list:
-        """The first `per_task` episodes of each task whose data and video sit in file 0."""
+    def file(self, ep, kind: str, key: str | None = None) -> str:
+        """Path of the data (kind="data") or video file holding episode `ep`."""
+        prefix = "data" if kind == "data" else f"videos/{key}"
+        idx = {p: int(ep[f"{prefix}/{p}"]) if f"{prefix}/{p}" in ep else 0 for p in ("chunk_index", "file_index")}
+        pattern = self.info["data_path"] if kind == "data" else self.info["video_path"]
+        return os.path.join(self.root, pattern.format(video_key=key, **idx))
+
+    def pick(self, per_task: int, holdout_every: int = 0) -> list:
+        """The first `per_task` episodes of each task whose files are on disk
+        (only held-out ones when holdout_every > 0)."""
         out, seen = [], {}
         for _, ep in self.episodes.iterrows():
-            if not all(self.local(ep, c) for c in ["data/chunk_index", "data/file_index"]
-                       + [f"videos/{k}/{p}" for k in CAMS for p in ("chunk_index", "file_index")]):
+            if holdout_every and int(ep["episode_index"]) % holdout_every != holdout_every - 1:
+                continue
+            files = [self.file(ep, "data")] + [self.file(ep, "video", k) for k in self.cams]
+            if not all(os.path.isfile(f) for f in files):
                 continue
             task = ep["tasks"][0] if "tasks" in ep and len(ep["tasks"]) else str(ep["episode_index"])
             if seen.get(task, 0) < per_task:
@@ -107,16 +124,14 @@ class Subset:
     def load(self, ep) -> dict:
         import pandas as pd
 
-        path = os.path.join(self.root, "data", "chunk-000", "file-000.parquet")
-        df = pd.read_parquet(path, columns=["episode_index", "frame_index", "task_index",
+        df = pd.read_parquet(self.file(ep, "data"), columns=["episode_index", "frame_index", "task_index",
                                             "observation.joint_position", "action"])
         df = df[df["episode_index"] == ep["episode_index"]].sort_values("frame_index")
         return {
             "state": np.stack(df["observation.joint_position"].to_numpy()).astype(np.float32),
             "action": np.stack(df["action"].to_numpy()).astype(np.float32),
             "instruction": self.tasks[int(df["task_index"].iloc[0])],
-            "video": {k: (os.path.join(self.root, "videos", k, "chunk-000", "file-000.mp4"),
-                          float(ep[f"videos/{k}/from_timestamp"])) for k in CAMS},
+            "video": {k: (self.file(ep, "video", k), float(ep[f"videos/{k}/from_timestamp"])) for k in self.cams},
         }
 
 
@@ -135,10 +150,16 @@ def main() -> None:
     p.add_argument("--points", type=int, default=6, help="frames per episode, the first at t=0")
     p.add_argument("--budget-minutes", type=float, default=200)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--holdout-every", type=int, default=0, help="only episodes with index %% N == N-1")
+    p.add_argument("--model", help="checkpoint directory (default: the image's GROOT_MODEL_PATH)")
+    p.add_argument("--variants", default="auto", help="comma list of wrist,black,copy,head; auto = by checkpoint")
     p.add_argument("--out", required=True)
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
     t_start = time.time()
+    if a.model:  # before `import config`, which reads these
+        os.environ["GROOT_MODEL_PATH"] = a.model
+        os.environ["GROOT_MODALITY_CONFIG"] = os.path.join(a.model, "training", "dexbench_config.py")
 
     import torch
 
@@ -151,7 +172,7 @@ def main() -> None:
     for name in a.subsets.split(","):
         sub = Subset(os.path.join(a.data, name))
         s_idx, a_idx = to_manifold(sub.state_names), to_manifold(sub.action_names)
-        for ep in sub.pick(a.episodes_per_task):
+        for ep in sub.pick(a.episodes_per_task, a.holdout_every):
             d = sub.load(ep)
             n = len(d["state"])
             ts = np.linspace(0, n - config.CHUNK_SIZE - 1, a.points).round().astype(int)
@@ -159,6 +180,8 @@ def main() -> None:
             for k, t in enumerate(ts):
                 jobs.append(dict(subset=name, episode=int(ep["episode_index"]), t=int(t), k=k, data=d, sub=sub,
                                  q=d["state"][t][s_idx], gt=d["action"][t:t + config.CHUNK_SIZE][:, a_idx]))
+    if not jobs:
+        raise SystemExit("no episodes to evaluate (files missing, or no held-out episodes)")
     jobs.sort(key=lambda j: (j["k"], j["subset"], j["episode"]))  # spread coverage if time runs out
     j = jobs[-1]
     for path, start in j["data"]["video"].values():
@@ -182,11 +205,21 @@ def main() -> None:
                             image_shape=config.IMAGE_SHAPE, chunk_size=config.CHUNK_SIZE)
 
     real = {**config.GROOT_CAMERA_MAP, "camera_wrist_left": "wrist_left", "camera_wrist_right": "wrist_right"}
-    variants = {
-        "wrist": adapter(real, "black"),
-        "black": adapter(config.GROOT_CAMERA_MAP, "black"),
-        "copy": adapter(config.GROOT_CAMERA_MAP, "copy:head_left"),
+    makers = {
+        "wrist": lambda: adapter(real, "black"),
+        "black": lambda: adapter(config.GROOT_CAMERA_MAP, "black"),
+        "copy": lambda: adapter(config.GROOT_CAMERA_MAP, "copy:head_left"),
+        "head": lambda: adapter(config.GROOT_CAMERA_MAP, "black"),
     }
+    wants_wrist = any(config.GROOT_CAMERA_MAP.get(k) is None for k in spec.video_keys)
+    names = a.variants.split(",") if a.variants != "auto" else (["wrist", "black", "copy"] if wants_wrist else ["head"])
+    have = set().union(*(set(CAMS[k] for k in j["sub"].cams) for j in jobs))
+    if "wrist" in names and not {"wrist_left", "wrist_right"} <= have:
+        log("wrist videos not downloaded: skipping the wrist setting")
+        names.remove("wrist")
+    if "head" in names and wants_wrist:
+        raise SystemExit(f"setting 'head' needs a head-camera checkpoint; this one wants {spec.video_keys}")
+    variants = {v: makers[v]() for v in names}
     for v, ad in variants.items():
         log(f"variant {v}: {ad.describe()['video']}")
 
@@ -203,9 +236,10 @@ def main() -> None:
             try:
                 from PIL import Image
 
-                Image.fromarray(np.concatenate([np.concatenate([sensors["head_left"], sensors["head_right"]], 1),
-                                                np.concatenate([sensors["wrist_left"], sensors["wrist_right"]], 1)], 0)
-                                ).save(os.path.join(a.out, f"frames_{j['subset']}_ep{j['episode']}_t0.jpg"), quality=80)
+                rows_img = [np.concatenate([sensors[a_], sensors[b_]], 1)
+                            for a_, b_ in (("head_left", "head_right"), ("wrist_left", "wrist_right"))
+                            if a_ in sensors and b_ in sensors]
+                Image.fromarray(np.concatenate(rows_img, 0)).save(os.path.join(a.out, f"frames_{j['subset']}_ep{j['episode']}_t0.jpg"), quality=80)
             except Exception as exc:  # pictures are only for a human look
                 log(f"frame picture skipped: {exc}")
         q, gt = j["q"], j["gt"]
@@ -232,10 +266,10 @@ def main() -> None:
             + "  ".join(f"{v} arms {row['err'][v]['arms']:.3f} hands {row['err'][v]['hands']:.3f}" for v in targets)
             + f"  ({sum(row['sec'].values()):.0f}s)")
 
-    write_summary(rows, a.out)
+    write_summary(rows, a.out, ["hold"] + list(variants))
 
 
-def write_summary(rows: list[dict], out: str) -> None:
+def write_summary(rows: list[dict], out: str, settings: list[str]) -> None:
     """Mean absolute error (rad) over the 16-step chunk, per joint group, and how well the
     predicted motion lines up with the recorded one (cosine of the 16-step displacement)."""
     if not rows:
@@ -247,14 +281,14 @@ def write_summary(rows: list[dict], out: str) -> None:
         rs = [r for r in rows if subset in ("all", r["subset"])]
         lines += [f"### {subset} ({len(rs)} frames)", "",
                   "| setting | arms | hands | torso | neck | cos arms | cos hands |", "|---|---|---|---|---|---|---|"]
-        for v in ("hold", "wrist", "black", "copy"):
+        for v in settings:
             e = {g: np.mean([r["err"][v][g] for r in rs]) for g in GROUPS}
             c = {g: np.mean([r["cos"][v][g] for r in rs]) if v != "hold" else float("nan") for g in ("arms", "hands")}
             lines.append(f"| {v} | {e['arms']:.4f} | {e['hands']:.4f} | {e['torso']:.4f} | {e['neck']:.4f} "
                          f"| {c['arms']:.2f} | {c['hands']:.2f} |")
         lines.append("")
     secs = [s for r in rows for s in r["sec"].values()]
-    lines.append(f"seconds per GR00T call on this CPU: median {np.median(secs):.1f}")
+    lines.append(f"seconds per GR00T call on this machine: median {np.median(secs):.1f}")
     text = "\n".join(lines)
     open(os.path.join(out, "summary.md"), "w").write(text + "\n")
     print(text, flush=True)
