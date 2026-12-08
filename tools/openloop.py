@@ -165,6 +165,12 @@ def main() -> None:
         read_frame(path, start + j["t"] / j["sub"].fps, j["sub"].h, j["sub"].w)
     log(f"{len(jobs)} frames to evaluate; video decoding works")
 
+    if config.GROOT_DEVICE == "cpu":
+        # The checkpoint's config turns FlashAttention 2 on, which needs CUDA. GR00T's
+        # backbone falls back to sdpa when flash_attn cannot be imported, so hide it.
+        import sys
+
+        sys.modules["flash_attn"] = None
     log(f"loading GR00T on {config.GROOT_DEVICE} (threads={torch.get_num_threads()})")
     t0 = time.time()
     model = _load_gr00t()
