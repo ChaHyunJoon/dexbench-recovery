@@ -1,6 +1,6 @@
 # Design: GR00T + failure-recovery wrapper on Manifold
 
-Status: image built (0.1.0, 0.1.1); run 1 (0.1.0-base) completed 0/80, see R1.
+Status: image built (0.1.0, 0.1.1); run 1 (0.1.0-base) completed 0/80; open-loop check confirms the pipeline and blames the missing wrist cameras, see R1.
 Written 2026-12-07. Read sections 7 and 8 before spending credits.
 
 ## 1. Goal
@@ -143,7 +143,7 @@ descriptive.
 
 | # | Risk | Impact | Mitigation / decision needed |
 |---|---|---|---|
-| R1 | **The only public DexBench GR00T checkpoint (CSI-Dex) was trained with two wrist cameras DexBench does not render** | Baseline may score near 0, leaving recovery nothing to recover | Ask RLWRLD or the organisers for the head-camera checkpoint behind Bifrost's hosted GR00T. The adapter already supports it: change only the two `GROOT_CKPT_*` build args. Otherwise accept and report it, and decide black vs `copy:head_left`. **Run 1 (0.1.0-base, black): 0/80.** 0.1.1 uses `copy:head_left` (`derive-image.yml`, same layers) |
+| R1 | **The only public DexBench GR00T checkpoint (CSI-Dex) was trained with two wrist cameras DexBench does not render** | Baseline may score near 0, leaving recovery nothing to recover | Ask RLWRLD or the organisers for the head-camera checkpoint behind Bifrost's hosted GR00T. The adapter already supports it: change only the two `GROOT_CKPT_*` build args. Otherwise accept and report it, and decide black vs `copy:head_left`. **Run 1 (0.1.0-base, black): 0/80.** 0.1.1 uses `copy:head_left` (`derive-image.yml`, same layers). **Open-loop check** (`tools/openloop.py`, 12 training frames of db_l2/db_h1): mean arm error 0.033 rad with the recorded wrist cameras, 0.108 black, 0.082 `copy:head_left`, against 0.061 for holding still; so the pipeline is right, and without wrist cameras the policy does worse than not moving. RLWRLD's own GA checkpoint (`RLWRLD/DexBench-GA-GR00T-N1.7-multitask`) also uses the wrist cameras, and Manifold's dexbench-lite/ea 0.1.6 publish only head_left/head_right |
 | R2 | Joint order assumed from documentation, not observed. Sources disagree: manifold-sdk's `rby1_wuji2_joint_absolute` says left arm, right arm, neck, hands, torso (used here); the CSI-Dex README says its output is "the eval's 62-D action directly" in dataset order (torso, right arm, right hand, ...), probably meaning RLWRLD's own eval harness | Scrambled joints → ~0% success | Smoke run logs `q0` per episode; compare with the first dataset frames before full runs. If Manifold turns out to use dataset order, the fix is one table in `recovery/layout.py` |
 | R3 | Unknown whether the policy container's GPU is billed on top of the simulator's | Each full run could cost ~2× ($72 instead of $36) | Check `charge_cents` / `manifold billing transactions` after the smoke run, before the full runs |
 | R4 | Public ghcr image would redistribute Cosmos-Reason2-2B (NVIDIA Open Model License, gated) and the CSI-Dex weights | Licence | Check the licence terms, or keep the package private and ask Bifrost for pull access |
