@@ -69,7 +69,7 @@ jobs:
           SUBSETS: ${{ inputs.subsets }}
         run: |
           DS=/mnt/ds; sudo mkdir -p "$DS" && sudo chown "$USER" "$DS" || DS="$RUNNER_TEMP/ds"
-          echo "DS=$DS" >> "$GITHUB_ENV"
+          export DS; echo "DS=$DS" >> "$GITHUB_ENV"
           pip install -q "huggingface_hub>=0.25"
           python - <<'EOF'
           import os
