@@ -29,6 +29,7 @@ STEPS=${STEPS:-15000}
 GBS=${GBS:-64}
 LR=${LR:-5e-5}
 SAVE_STEPS=${SAVE_STEPS:-2500}
+SAVE_TOTAL_LIMIT=${SAVE_TOTAL_LIMIT:-1}   # a checkpoint with optimizer state is ~12-20 GB; the old one goes after the new is saved
 MAX_TRAIN_HOURS=${MAX_TRAIN_HOURS:-6}
 WORKERS=${WORKERS:-$(( $(nproc) > 16 ? 12 : $(nproc) - 2 ))}
 HOLDOUT_EVERY=${HOLDOUT_EVERY:-20}
@@ -54,10 +55,12 @@ api.upload_folder(repo_id=sys.argv[1], folder_path=sys.argv[2], path_in_repo="lo
 EOF
   fi
   if [ -n "${RUNPOD_API_KEY:-}" ] && [ -n "${RUNPOD_POD_ID:-}" ]; then
-    local m=podStop; [ "$rc" = 0 ] && m=podTerminate
+    # podStop returns a Pod (needs a selection), podTerminate returns nothing
+    local m="podStop" sel="{ id desiredStatus }"; [ "$rc" = 0 ] && { m="podTerminate"; sel=""; }
     log "RunPod: $m $RUNPOD_POD_ID"
     curl -s -X POST "https://api.runpod.io/graphql?api_key=$RUNPOD_API_KEY" -H 'Content-Type: application/json' \
-      -d "{\"query\":\"mutation { $m(input: {podId: \\\"$RUNPOD_POD_ID\\\"}) }\"}" >>"$LOG" 2>&1 || true
+      -d "{\"query\":\"mutation { $m(input: {podId: \\\"$RUNPOD_POD_ID\\\"}) $sel }\"}" >>"$LOG" 2>&1 || true
+    echo >>"$LOG"
   fi
   exit "$rc"
 }
@@ -69,6 +72,26 @@ nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | 
 df -h "$WORK" | tee -a "$LOG"
 [ -d "$BASE_MODEL" ] || fail "no starting checkpoint at $BASE_MODEL (use the policy image)"
 [ -n "${HF_TOKEN:-}" ] || log "warning: HF_TOKEN unset: the dataset still downloads, nothing will be uploaded"
+
+# Check the upload target before spending GPU time: the token must be able to create/write $OUT_REPO.
+if [ -n "${OUT_REPO:-}" ] && [ -n "${HF_TOKEN:-}" ]; then
+  HF_CHECK=$(online python - "$OUT_REPO" 2>&1 <<'EOF'
+import sys
+from huggingface_hub import HfApi
+api, repo = HfApi(), sys.argv[1]
+me = api.whoami()
+role = me.get("auth", {}).get("accessToken", {}).get("role")
+print(f"HF user '{me['name']}', token role '{role}'")
+ns, orgs = repo.split("/")[0], [o.get("name") for o in me.get("orgs", [])]
+if ns != me["name"] and ns not in orgs:
+    sys.exit(f"HF CHECK FAILED: OUT_REPO namespace '{ns}' is neither your user '{me['name']}' nor one of your orgs")
+api.create_repo(repo, private=True, exist_ok=True)
+print(f"HF CHECK OK: {repo}")
+EOF
+)
+  echo "$HF_CHECK" | grep -v '^\s*$' | tail -3 | cut -c1-300 | tee -a "$LOG"
+  grep -q "HF CHECK OK: $OUT_REPO" <<<"$HF_CHECK" || fail "HF upload check (OUT_REPO / HF_TOKEN write access; see above)"
+fi
 
 # 1. Download: metadata, data and the two head-camera videos of each task folder (~13 GB for the Lite four).
 if [ ! -f "$RAW/.done" ]; then
@@ -109,9 +132,16 @@ done
 DATASET_PATH=$(IFS=:; echo "${DATASETS[*]}")
 
 # 3. Train. A rerun continues from the newest checkpoint in $OUT.
-last_ckpt() { ls -d "$OUT"/checkpoint-* 2>/dev/null | sort -t- -k2 -n | tail -1; }
+# A checkpoint is complete once the Trainer has written trainer_state.json (after weights and optimizer).
+last_ckpt() { ls -d "$OUT"/checkpoint-* 2>/dev/null | sort -t- -k2 -n | while read -r c; do
+  [ -f "$c/trainer_state.json" ] && echo "$c"; done | tail -1; }
 if [ ! -f "$OUT/.done" ]; then
-  RESUME=(); [ -n "$(last_ckpt)" ] && RESUME=(--resume-from-checkpoint)  # newest checkpoint-* in $OUT
+  # Disk: drop incomplete checkpoints (e.g. a save cut off by a full disk) and all but the newest complete one.
+  KEEP=$(last_ckpt)
+  for c in "$OUT"/checkpoint-*; do
+    [ -d "$c" ] && [ "$c" != "$KEEP" ] && { log "removing $(basename "$c")"; rm -rf "$c"; }
+  done
+  RESUME=(); [ -n "$KEEP" ] && RESUME=(--resume-from-checkpoint)  # resumes from the newest checkpoint-* in $OUT
   log "3/5 train -> $OUT ${RESUME[*]}"
   timeout --signal=INT "$(awk "BEGIN{print int($MAX_TRAIN_HOURS*3600)}")" \
     python "$REPO_DIR/train/train_head.py" \
@@ -121,7 +151,7 @@ if [ ! -f "$OUT/.done" ]; then
       --modality-config-path "$REPO_DIR/train/dexbench_head_config.py" \
       --tune-projector --tune-diffusion-model \
       --num-gpus 1 --global-batch-size "$GBS" --learning-rate "$LR" --warmup-ratio 0.05 \
-      --max-steps "$STEPS" --save-steps "$SAVE_STEPS" --save-total-limit 3 \
+      --max-steps "$STEPS" --save-steps "$SAVE_STEPS" --save-total-limit "$SAVE_TOTAL_LIMIT" \
       --dataloader-num-workers "$WORKERS" --fast-decode-threads 2 \
       --output-dir "$OUT" --no-use-wandb "${RESUME[@]}" $EXTRA \
       >>"$LOGS/train.log" 2>&1
@@ -137,7 +167,9 @@ log "checkpoint $CKPT"
 
 # Make it a deployable checkpoint: the policy image reads training/dexbench_config.py from it.
 rm -rf "$PKG"; mkdir -p "$PKG/training" "$PKG/dataset_meta"
-cp "$CKPT"/*.json "$CKPT"/*.safetensors "$PKG"/ 2>/dev/null
+cp "$CKPT"/*.json "$PKG"/ 2>/dev/null
+cp -l "$CKPT"/*.safetensors "$PKG"/ 2>/dev/null \
+  || { rm -f "$PKG"/*.safetensors; cp "$CKPT"/*.safetensors "$PKG"/; } || fail "packaging (disk?)"   # hard links: no extra disk
 [ -d "$CKPT/experiment_cfg" ] && cp -r "$CKPT/experiment_cfg" "$PKG/"
 cp "$REPO_DIR/train/dexbench_head_config.py" "$PKG/training/dexbench_config.py"
 cp "$REPO_DIR/train/run_gpu.sh" "$REPO_DIR/train/train_head.py" "$REPO_DIR/train/prepare_data.py" "$PKG/training/"

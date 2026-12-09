@@ -33,4 +33,5 @@ for v in RUNPOD_API_KEY RUNPOD_POD_ID HF_TOKEN OUT_REPO; do
 done
 
 echo "== disk"; df -h "$W" | tail -1
+du -sh "$W"/raw "$W"/prep "$W"/out/checkpoint-* "$W"/package 2>/dev/null | tr '\n' ' '; echo
 date -u '+now %F %TZ'
