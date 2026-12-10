@@ -27,41 +27,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      # The Isaac Sim base alone unpacks to tens of GB. Pool the free space of / and /mnt into one
-      # volume (LVM over two loop files) and keep Docker's classic store there.
-      - name: Disk pool for Docker
+      # Same cleanup as build-image.yml (which works on these runners): drop preinstalled toolchains and
+      # keep Docker's classic overlay2 store (each layer once) on the larger disk.
+      - name: Free disk space; classic Docker store on the larger disk
         run: |
-          df -h / /mnt
+          lsblk -o NAME,SIZE,MOUNTPOINT | grep -v loop || true
+          df -h / /mnt || true
           sudo docker image prune --all --force >/dev/null
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-                      /opt/hostedtoolcache /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" \
-                      /usr/local/share/powershell /usr/local/share/chromium /usr/local/lib/node_modules \
-                      /usr/lib/jvm /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/local/julia*
-          sudo swapoff -a; sudo rm -f /mnt/swapfile /swapfile
-          sudo systemctl stop docker docker.socket
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup                       /opt/hostedtoolcache /usr/local/share/boost "$AGENT_TOOLSDIRECTORY"                       /usr/local/share/powershell /usr/local/share/chromium /usr/local/lib/node_modules                       /usr/lib/jvm /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/local/julia*
           root_free=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
-          mnt_free=$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9)
-          root_dev=$(df --output=source / | tail -1); mnt_dev=$(df --output=source /mnt | tail -1)
-          echo "free: / ${root_free}G on $root_dev, /mnt ${mnt_free}G on $mnt_dev"
-          sudo mkdir -p /pool
-          if [ "$root_dev" != "$mnt_dev" ] && [ "$mnt_free" -gt 10 ]; then
-            # two disks: pool them, leaving 15 GB on / for the runner's logs, caches and this checkout
-            sudo fallocate -l "$((root_free - 15))G" /pool-root.img
-            sudo fallocate -l "$((mnt_free - 2))G" /mnt/pool-mnt.img
-            a=$(sudo losetup --find --show /pool-root.img); b=$(sudo losetup --find --show /mnt/pool-mnt.img)
-            sudo pvcreate -q "$a" "$b"; sudo vgcreate -q pool "$a" "$b"; sudo lvcreate -q -l 100%FREE -n docker pool
-            sudo mkfs.ext4 -q -m0 /dev/pool/docker
-            sudo mount /dev/pool/docker /pool
-          fi   # one disk: /pool is a plain directory on it
-          sudo mkdir -p /pool/docker /pool/work
-          sudo chown "$USER" /pool/work
+          mnt_free=$(df --output=avail -BG /mnt 2>/dev/null | tail -1 | tr -dc 0-9)
+          data_root=/var/lib/docker
+          if [ "$(df --output=source /mnt | tail -1)" != "$(df --output=source / | tail -1)" ]              && [ "${mnt_free:-0}" -gt "$root_free" ]; then data_root=/mnt/docker; fi
           [ -s /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json >/dev/null
-          sudo jq '. + {"data-root": "/pool/docker", "features": {"containerd-snapshotter": false}}' \
-            /etc/docker/daemon.json | sudo tee /etc/docker/daemon.json.new >/dev/null
+          sudo jq --arg r "$data_root" '. + {"data-root": $r, "features": {"containerd-snapshotter": false}}'             /etc/docker/daemon.json | sudo tee /etc/docker/daemon.json.new >/dev/null
           sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json
-          sudo systemctl start docker
-          docker info --format 'Docker root: {{.DockerRootDir}}  driver: {{.Driver}}'
-          df -h / /mnt /pool
+          sudo systemctl restart docker
+          docker info --format 'Docker root: {{.DockerRootDir}}  storage driver: {{.Driver}}'
+          W="$(dirname "$data_root")/simwork"; sudo mkdir -p "$W"; sudo chown "$USER" "$W"
+          echo "W=$W" >> "$GITHUB_ENV"
+          df -h / /mnt || true
 
       - uses: actions/checkout@v5
 
@@ -69,8 +54,8 @@ jobs:
         env:
           GIT_LFS_SKIP_SMUDGE: "1"
         run: |
-          git clone -q --filter=blob:none https://github.com/RLWRLD/DexBench.git /pool/work/dexbench
-          cd /pool/work/dexbench
+          git clone -q --filter=blob:none https://github.com/RLWRLD/DexBench.git $W/dexbench
+          cd $W/dexbench
           git checkout -q "${{ inputs.dexbench_ref }}"
           git submodule update -q --init submodule/isaaclab_arena
           git -C submodule/isaaclab_arena submodule update -q --init submodules/IsaacLab
@@ -84,9 +69,9 @@ jobs:
 
       - name: Build the upstream image (docker/build.py)
         run: |
-          cd /pool/work/dexbench
+          cd $W/dexbench
           python3 docker/build.py --tag dexbench_arena:external
-          df -h /pool
+          df -h / /mnt
 
       - name: Build the RunPod layer
         run: |
@@ -96,12 +81,12 @@ jobs:
           echo "largest layers (uncompressed):"
           docker history --no-trunc --format '{{.Size}}\t{{.CreatedBy}}' "${{ steps.img.outputs.name }}" \
             | sort -h | tail -6 | cut -c1-160
-          df -h /pool
+          df -h / /mnt
 
       - name: Checks without a GPU
         run: |
-          mkdir -p /pool/work/ci
-          docker run --rm -e ACCEPT_EULA=Y -v /pool/work/ci:/workspace -v "$PWD/sim:/sim:ro" \
+          mkdir -p $W/ci
+          docker run --rm -e ACCEPT_EULA=Y -v $W/ci:/workspace -v "$PWD/sim:/sim:ro" \
             "${{ steps.img.outputs.name }}" bash /sim/ci_checks.sh
 
       - name: Push to ghcr (private)
@@ -119,7 +104,7 @@ jobs:
           {
             echo "## sim image ${{ steps.img.outputs.name }}"
             echo '```'
-            cat /pool/work/ci/ci_checks.txt 2>/dev/null || echo "no ci_checks.txt"
+            cat $W/ci/ci_checks.txt 2>/dev/null || echo "no ci_checks.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -127,5 +112,5 @@ jobs:
         if: always()
         with:
           name: sim-ci-logs
-          path: /pool/work/ci/ci_*.*
+          path: ${{ env.W }}/ci/ci_*.*
           if-no-files-found: ignore
