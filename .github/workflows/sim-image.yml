@@ -17,7 +17,7 @@ on:
         description: "Image tag"
         default: v1.0.0-dd7630f
       push:
-        description: "Push to ghcr (private) after the checks pass"
+        description: "Push to ghcr (private) once built; the GPU-free checks run after"
         type: boolean
         default: true
 
@@ -126,12 +126,6 @@ jobs:
             | sort -h | tail -6 | cut -c1-160
           df -h / /mnt
 
-      - name: Checks without a GPU
-        run: |
-          mkdir -p $W/ci
-          docker run --rm -e ACCEPT_EULA=Y -v $W/ci:/workspace -v "$PWD/sim:/sim:ro" \
-            "${{ steps.img.outputs.name }}" bash /sim/ci_checks.sh
-
       - name: Push to ghcr (private)
         if: ${{ inputs.push }}
         run: |
@@ -140,6 +134,16 @@ jobs:
           echo "pushed layer sizes (compressed, GB):"
           docker buildx imagetools inspect --raw "${{ steps.img.outputs.name }}" \
             | jq -r '.layers[].size' | awk '{printf "%.2f\n", $1/1e9}' | sort -n | tail -4
+
+      # After the push, so a failing check does not throw away an hour of build. HF_TOKEN: Hugging Face
+      # rate-limits anonymous downloads from runner IPs (run 8: 429 on DexBench-assets).
+      - name: Checks without a GPU
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p $W/ci
+          docker run --rm -e ACCEPT_EULA=Y -e HF_TOKEN -v $W/ci:/workspace -v "$PWD/sim:/sim:ro" \
+            "${{ steps.img.outputs.name }}" bash /sim/ci_checks.sh
 
       - name: Summary
         if: always()

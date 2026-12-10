@@ -1,11 +1,12 @@
 #!/bin/bash
 # Can this machine render DexBench? Run inside the sim image (sim/Dockerfile.runpod) on an RT-core GPU
-# (L40S, RTX 4090/6000 Ada, ...; not H100/A100). It runs no model of ours and needs no token.
+# (L40S, RTX 4090/6000 Ada, ...; not H100/A100). It runs no model of ours.
 #
-#   image          ghcr.io/chahyunjoon/dexbench-sim:<tag>   (private: the pod needs registry credentials)
+#   image          ghcr.io/chahyunjoon/dexbench-sim:v1.0.0-dd7630f (private: the pod needs registry credentials)
 #   start command  bash -c "[ -d /workspace/repo ] || git clone https://github.com/ChaHyunJoon/dexbench-recovery /workspace/repo;
 #                           git -C /workspace/repo pull -q; bash /workspace/repo/sim/render_check.sh; sleep infinity"
 #   env            ACCEPT_EULA=Y   (only after you accept NVIDIA's Isaac Sim terms)
+#                  HF_TOKEN={{ RUNPOD_SECRET_hf_token }}   (any HF read token; anonymous downloads get rate-limited)
 #   disk           volume >= 20 GB at /workspace
 #
 # Steps, logged to /workspace/logs/render_check.log; the last line says RENDER CHECK PASSED or FAILED:
