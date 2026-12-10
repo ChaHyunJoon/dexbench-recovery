@@ -70,18 +70,28 @@ jobs:
       # docker/build.py as is, except the context's Dockerfile loses `chmod 777 -R /isaac-sim/kit/`
       # (see sim/build_upstream.py). A watchdog stops the build before the disk is full, so the runner
       # can still upload this log; a runner with a full disk hangs and loses it.
+      # Classic builder (DOCKER_BUILDKIT=0): it commits each step as it goes. Run 6 got through all 54
+      # BuildKit steps and was then killed (exit 143) during BuildKit's final "exporting layers".
+      # The Dockerfile uses no BuildKit-only syntax; its Dockerfile.dockerignore only drops caches and
+      # .git, which build.py's `git archive` context does not contain anyway.
       - name: Build the upstream image (docker/build.py)
+        env:
+          DOCKER_BUILDKIT: "0"
         run: |
+          sudo fallocate -l 16G /swap.sim && sudo chmod 600 /swap.sim && sudo mkswap -q /swap.sim \
+            && sudo swapon /swap.sim || true
+          swapon --show || true
           cd $W/dexbench
           root="$(docker info --format '{{.DockerRootDir}}')"
           free() { df --output=avail -BG "$root" | tail -1 | tr -dc 0-9; }
+          mem() { awk '/^MemAvailable/{m=$2} /^SwapFree/{s=$2} END{printf "mem %.1fG avail, swap %.1fG free", m/1048576, s/1048576}' /proc/meminfo; }
           base="$(grep -m1 '^ARG BASE_IMAGE=' docker/Dockerfile | cut -d= -f2-)"
           docker pull -q "$base"
           echo "after pulling the base: $(free)G free"
           docker image inspect --format 'base image: {{.Size}} bytes uncompressed' "$base"
           docker run --rm --entrypoint du "$base" -sh /isaac-sim /isaac-sim/kit || true
           ( while sleep 60; do
-              a=$(free); echo "[disk $(date -u +%T)] ${a}G free"
+              a=$(free); echo "[disk $(date -u +%T)] ${a}G free, $(mem)"
               if [ "$a" -lt 4 ]; then
                 echo "[disk] under 4G free: stopping the build"; docker system df || true
                 pkill -f 'docker build' || true; pkill -f 'docker-buildx' || true; break
@@ -94,6 +104,14 @@ jobs:
           docker system df || true
           echo "after the build: $(free)G free"
           exit $rc
+
+      - name: Why it stopped (kernel and OOM log)
+        if: failure()
+        run: |
+          sudo dmesg -T | grep -iE "oom|killed process|out of memory|memory pressure" | tail -20 || true
+          journalctl --no-pager -u systemd-oomd 2>/dev/null | tail -20 || true
+          journalctl --no-pager -k --since "-2h" 2>/dev/null | grep -iE "oom|kill" | tail -20 || true
+          awk '/^Mem|^Swap/' /proc/meminfo; df -h /
 
       - name: Build the RunPod layer
         run: |
