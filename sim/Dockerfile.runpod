@@ -1,0 +1,22 @@
+# A thin layer on the DexBench simulator image (RLWRLD/DexBench docker/build.py) for a RunPod pod:
+# - root entrypoint-free start (RunPod runs its own start command; the upstream entrypoint expects
+#   DOCKER_RUN_USER_* variables for a host-user mapping that a pod has no use for)
+# - the hf CLI on the system python3, which scripts/download_assets.sh and download_datasets.sh call
+# - the GR00T remote-policy client (docker/README.md, "Optional GR00T remote-policy client")
+# Built and pushed (private) by .github/workflows/sim-image.yml. Isaac Sim's terms apply: the pod sets
+# ACCEPT_EULA=Y only after the user has accepted them; nothing here accepts them.
+ARG BASE
+FROM ${BASE}
+
+USER root
+
+RUN pip3 install --break-system-packages --no-cache-dir "huggingface_hub[cli]==0.36.2" pyyaml==6.0.2 \
+ && hf version
+
+RUN env GIT_LFS_SKIP_SMUDGE=1 /isaac-sim/python.sh -m pip install --no-cache-dir \
+      --no-deps --ignore-requires-python \
+      transformers==4.57.3 \
+      'gr00t @ git+https://github.com/NVIDIA/Isaac-GR00T@23ace64f17aa5015259b8609d371eb61a357c776'
+
+ENTRYPOINT []
+CMD ["sleep", "infinity"]
