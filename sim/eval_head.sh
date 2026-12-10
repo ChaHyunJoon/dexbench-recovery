@@ -103,7 +103,7 @@ df -h "$W" | tee -a "$LOG"; upload
 status "3/4 contract and GR00T server"
 cd "$D" || fail "cd $D"
 /isaac-sim/python.sh "$R/sim/head_contract.py" "$CONTRACT" "$CKPT" >>"$LOG" 2>&1 || fail "contract (see eval.log)"
-(cd "$W/gr00t" && HF_HOME=$W/hf HF_HUB_OFFLINE=1 GROOT_PATCH_MISTRAL=1 \
+(cd "$W/gr00t" && HF_HOME=$W/hf HF_HUB_OFFLINE=1 GROOT_PATCH_MISTRAL=1 PYTHONUNBUFFERED=1 \
    exec "$GV" "$R/sim/groot_server.py" --model-path "$CKPT" --modality "$CONTRACT/head_modality.py" --port $PORT) \
   >"$LOGS/server.log" 2>&1 &
 SERVER_PID=$!

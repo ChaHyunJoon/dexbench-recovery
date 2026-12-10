@@ -41,4 +41,6 @@ except Exception:  # noqa: BLE001
     pass
 
 with PolicyServer(policy=policy, host=a.host, port=a.port) as server:
+    # PolicyServer announces itself with an unflushed print, which a redirected stdout holds back: say it here.
+    print(f"groot_server: Server ready on {a.host}:{a.port}", flush=True)
     server.run()
