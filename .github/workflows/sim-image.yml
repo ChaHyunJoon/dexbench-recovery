@@ -67,11 +67,33 @@ jobs:
           owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
           echo "name=ghcr.io/${owner}/dexbench-sim:${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
 
+      # docker/build.py as is, except the context's Dockerfile loses `chmod 777 -R /isaac-sim/kit/`
+      # (see sim/build_upstream.py). A watchdog stops the build before the disk is full, so the runner
+      # can still upload this log; a runner with a full disk hangs and loses it.
       - name: Build the upstream image (docker/build.py)
         run: |
           cd $W/dexbench
-          python3 docker/build.py --tag dexbench_arena:external
-          df -h / /mnt
+          root="$(docker info --format '{{.DockerRootDir}}')"
+          free() { df --output=avail -BG "$root" | tail -1 | tr -dc 0-9; }
+          base="$(grep -m1 '^ARG BASE_IMAGE=' docker/Dockerfile | cut -d= -f2-)"
+          docker pull -q "$base"
+          echo "after pulling the base: $(free)G free"
+          docker image inspect --format 'base image: {{.Size}} bytes uncompressed' "$base"
+          docker run --rm --entrypoint du "$base" -sh /isaac-sim /isaac-sim/kit || true
+          ( while sleep 60; do
+              a=$(free); echo "[disk $(date -u +%T)] ${a}G free"
+              if [ "$a" -lt 4 ]; then
+                echo "[disk] under 4G free: stopping the build"; docker system df || true
+                pkill -f 'docker build' || true; pkill -f 'docker-buildx' || true; break
+              fi
+            done ) &
+          watchdog=$!
+          rc=0; python3 "$GITHUB_WORKSPACE/sim/build_upstream.py" --tag dexbench_arena:external || rc=$?
+          kill "$watchdog" 2>/dev/null || true
+          docker builder prune --all --force >/dev/null || true
+          docker system df || true
+          echo "after the build: $(free)G free"
+          exit $rc
 
       - name: Build the RunPod layer
         run: |
