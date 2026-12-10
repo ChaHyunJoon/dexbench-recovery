@@ -134,6 +134,17 @@ jobs:
           echo "pushed layer sizes (compressed, GB):"
           docker buildx imagetools inspect --raw "${{ steps.img.outputs.name }}" \
             | jq -r '.layers[].size' | awk '{printf "%.2f\n", $1/1e9}' | sort -n | tail -4
+          # Run 9's push came out PUBLIC (packages from a public repo can inherit its visibility).
+          # Fail loudly if an anonymous client can read the manifest; then set it private in the
+          # package settings (github.com/users/<owner>/packages/container/package/dexbench-sim).
+          img="${{ steps.img.outputs.name }}"; path="${img#ghcr.io/}"; repo="${path%:*}"; tag="${path##*:}"
+          tok=$(curl -s "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r '.token // empty')
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${tok}" \
+            -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' "https://ghcr.io/v2/${repo}/manifests/${tag}")
+          if [ "$code" = 200 ]; then
+            echo "::error::${img} is PUBLIC (anonymous manifest fetch: 200). Make the package private now."; exit 1
+          fi
+          echo "anonymous manifest fetch: HTTP ${code} (private)"
 
       # After the push, so a failing check does not throw away an hour of build. HF_TOKEN: Hugging Face
       # rate-limits anonymous downloads from runner IPs (run 8: 429 on DexBench-assets).
