@@ -41,14 +41,19 @@ jobs:
           sudo systemctl stop docker docker.socket
           root_free=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
           mnt_free=$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9)
-          echo "free: / ${root_free}G, /mnt ${mnt_free}G"
-          # leave 15 GB on / for the runner's own logs, caches and this checkout
-          sudo fallocate -l "$((root_free - 15))G" /pool-root.img
-          sudo fallocate -l "$((mnt_free - 2))G" /mnt/pool-mnt.img
-          a=$(sudo losetup --find --show /pool-root.img); b=$(sudo losetup --find --show /mnt/pool-mnt.img)
-          sudo pvcreate -q "$a" "$b"; sudo vgcreate -q pool "$a" "$b"; sudo lvcreate -q -l 100%FREE -n docker pool
-          sudo mkfs.ext4 -q -m0 /dev/pool/docker
-          sudo mkdir -p /pool; sudo mount /dev/pool/docker /pool; sudo mkdir -p /pool/docker /pool/work
+          root_dev=$(df --output=source / | tail -1); mnt_dev=$(df --output=source /mnt | tail -1)
+          echo "free: / ${root_free}G on $root_dev, /mnt ${mnt_free}G on $mnt_dev"
+          sudo mkdir -p /pool
+          if [ "$root_dev" != "$mnt_dev" ] && [ "$mnt_free" -gt 10 ]; then
+            # two disks: pool them, leaving 15 GB on / for the runner's logs, caches and this checkout
+            sudo fallocate -l "$((root_free - 15))G" /pool-root.img
+            sudo fallocate -l "$((mnt_free - 2))G" /mnt/pool-mnt.img
+            a=$(sudo losetup --find --show /pool-root.img); b=$(sudo losetup --find --show /mnt/pool-mnt.img)
+            sudo pvcreate -q "$a" "$b"; sudo vgcreate -q pool "$a" "$b"; sudo lvcreate -q -l 100%FREE -n docker pool
+            sudo mkfs.ext4 -q -m0 /dev/pool/docker
+            sudo mount /dev/pool/docker /pool
+          fi   # one disk: /pool is a plain directory on it
+          sudo mkdir -p /pool/docker /pool/work
           sudo chown "$USER" /pool/work
           [ -s /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json >/dev/null
           sudo jq '. + {"data-root": "/pool/docker", "features": {"containerd-snapshotter": false}}' \
