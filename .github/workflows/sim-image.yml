@@ -8,11 +8,14 @@ on:
   workflow_dispatch:
     inputs:
       dexbench_ref:
+        # Not the v1.0.0 tag (b0be6b1): it fetches assets by Git LFS and pins a DexBench-eval revision
+        # (c54c9c1) that Hugging Face no longer has. dd7630f, one commit later, is v1.0.0 with assets
+        # and eval rows from Hugging Face (same Dockerfile).
         description: "RLWRLD/DexBench tag or commit"
-        default: v1.0.0
+        default: dd7630f87bf8ab34a16ee1ab12bf738836060ff8
       tag:
         description: "Image tag"
-        default: v1.0.0
+        default: v1.0.0-dd7630f
       push:
         description: "Push to ghcr (private) after the checks pass"
         type: boolean
