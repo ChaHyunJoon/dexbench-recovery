@@ -70,6 +70,11 @@ if [ ! -f "$W/.render_ok" ]; then
   if tail -1 "$LOGS/render_check.log" | grep -q "RENDER CHECK PASSED"; then touch "$W/.render_ok"
   else log "render check did not pass ($(tail -1 "$LOGS/render_check.log")); going on to the l2 smoke"; fi
 fi
+# A gate: without NGX the RTX renderer runs with no DL denoiser and DLAA, and the cameras give speckled frames
+# unlike anything the checkpoint saw (seen on an L40S host with driver 550.144). Deploy on a newer driver.
+if grep -qs "Failed to create NGX context" "$LOGS/gpu_smoke.log"; then
+  fail "NGX unavailable on this host (driver $(nvidia-smi --query-gpu=driver_version --format=csv,noheader)): camera frames are not denoised"
+fi
 upload
 
 # 2. GR00T environment and weights.

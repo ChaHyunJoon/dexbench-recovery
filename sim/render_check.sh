@@ -59,6 +59,8 @@ timeout 1800 /isaac-sim/python.sh /opt/dexbench-smoke-simulation.py --viz none -
 rc=$?
 grep -E 'SIMULATION_GPU_SMOKE=' "$LOGS/gpu_smoke.log" | tail -1 | cut -c1-400 | tee -a "$LOG"
 [ "$rc" = 0 ] || { tail -30 "$LOGS/gpu_smoke.log" | tee -a "$LOG"; fail "GPU smoke rc=$rc (see logs/gpu_smoke.log)"; }
+grep -q "Failed to create NGX context" "$LOGS/gpu_smoke.log" \
+  && fail "NGX unavailable (no DL denoiser or DLAA: speckled camera frames); use a host with a newer driver"
 
 # 3. Camera pixels: the launcher's smoke check with the hold-still example server.
 log "3/3 launcher smoke: HoldPose, Retail - Task 2 Train, 2 rows"
