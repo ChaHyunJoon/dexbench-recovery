@@ -62,6 +62,13 @@ api = HfApi(); print("HF user:", api.whoami()["name"])
 print("Cosmos-Reason2-2B:", api.model_info("nvidia/Cosmos-Reason2-2B").sha)
 EOF
 
+# The inputs and outputs live in the volume; the links to them in the container do not survive a stop.
+if [ -d "$W/dexbench/assets" ]; then
+  for d in assets outputs; do
+    [ -L "$D/$d" ] || { rm -rf "${D:?}/$d"; ln -s "$W/dexbench/$d" "$D/$d"; }
+  done
+fi
+
 # 1. Render check (inputs, RTX smoke, camera frames).
 if [ ! -f "$W/.render_ok" ]; then
   status "1/4 render check"
