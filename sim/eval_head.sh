@@ -122,11 +122,16 @@ grep -E "groot_server:" "$LOGS/server.log" | tee -a "$LOG"
 nvidia-smi --query-gpu=memory.used,memory.total --format=csv | tee -a "$LOG"; upload
 
 # 4. Smoke, then the tasks.
-cell() {  # cell <task> <shard> <out>
-  timeout "$4" /isaac-sim/python.sh scripts/evaluation/run_benchmark_cell.py --task "$1" --cell train --model gr00t \
-    --output "$3" --shard "$2" --checkpoint "$CKPT_REPO@$CKPT_REV" \
-    --set "policy_config_yaml_path=$CONTRACT/policy.yaml" --set "remote_port=$PORT" -- --viz none
+cell() {  # cell <task> <shard> <out> <timeout> [extra run_benchmark_cell.py args]
+  local task=$1 part=$2 out=$3 limit=$4; shift 4
+  timeout "$limit" /isaac-sim/python.sh scripts/evaluation/run_benchmark_cell.py --task "$task" --cell train --model gr00t \
+    --output "$out" ${part:+--shard "$part"} --checkpoint "$CKPT_REPO@$CKPT_REV" \
+    --set "policy_config_yaml_path=$CONTRACT/policy.yaml" --set "remote_port=$PORT" "$@" -- --viz none
 }
+attempts() {  # attempts <task>: this task's runs so far (earlier pods' layouts included)
+  for d in "$OUT/$1" "$OUT/$1".partial-* "$OUT/$1".a*; do [ -f "$d/run_manifest.json" ] && echo "$d"; done
+}
+MAX_ATTEMPTS=${MAX_ATTEMPTS:-5}
 tally() {  # tally <task> <out>: successes from the episode results, and the official scorer's report
   python3 - "$1" "$2" <<'EOF'
 import glob, json, sys
@@ -158,14 +163,28 @@ upload
 for t in $TASKS; do
   [ -f "$W/.done_$t" ] && continue
   status "4/4 task $t: Train cell, shard $SHARD"
-  [ -d "$OUT/$t" ] && mv "$OUT/$t" "$OUT/$t.partial-$(date +%s)"
-  cell "$t" "$SHARD" "$OUT/$t" 21600 >"$LOGS/eval_$t.log" 2>&1
-  rc=$?
-  tally "$t" "$OUT/$t" >"$LOGS/score_$t.txt" 2>&1
-  log "task $t rc=$rc: $(head -1 "$LOGS/score_$t.txt")"
-  keep_videos "$t" "$OUT/$t"
-  [ "$rc" = 0 ] && touch "$W/.done_$t" || tail -40 "$LOGS/eval_$t.log" >>"$LOG"
-  kill -0 "$SERVER_PID" 2>/dev/null || fail "GR00T server died during $t (see server.log)"
+  # The whole cell's kept rows, which --shard and --slices index; then attempts until every row of the shard ran
+  # or was charged to a crash (sim/resume_rows.py).
+  FULL="$OUT/$t.rows"
+  [ -f "$FULL/run_manifest.json" ] || cell "$t" "" "$FULL" 600 --prepare_only >"$LOGS/prepare_$t.log" 2>&1 \
+    || { tail -20 "$LOGS/prepare_$t.log" >>"$LOG"; fail "prepare $t (see prepare_$t.log)"; }
+  : >"$LOGS/eval_$t.log"
+  for k in $(seq 1 "$MAX_ATTEMPTS"); do
+    todo=$(python3 "$R/sim/resume_rows.py" plan "$SHARD" "$FULL" $(attempts "$t")) || fail "resume plan for $t"
+    [ "$todo" = DONE ] && break
+    a="$OUT/$t.a$(date +%s)"
+    log "task $t attempt $k: slices $todo"
+    echo "=== attempt $k: $todo" >>"$LOGS/eval_$t.log"
+    cell "$t" "" "$a" 21600 --slices "$todo" >>"$LOGS/eval_$t.log" 2>&1
+    rc=$?
+    [ "$rc" = 0 ] && touch "$a/.complete" || { log "task $t attempt $k rc=$rc"; tail -5 "$LOGS/eval_$t.log" >>"$LOG"; }
+    kill -0 "$SERVER_PID" 2>/dev/null || fail "GR00T server died during $t (see server.log)"
+    upload
+  done
+  python3 "$R/sim/resume_rows.py" tally "$t" "$SHARD" "$FULL" $(attempts "$t") >"$LOGS/score_$t.txt" 2>&1
+  log "task $t: $(head -1 "$LOGS/score_$t.txt")"
+  keep_videos "$t" "$(attempts "$t" | head -1)"
+  [ "$(python3 "$R/sim/resume_rows.py" plan "$SHARD" "$FULL" $(attempts "$t"))" = DONE ] && touch "$W/.done_$t"
   upload
 done
 cat "$LOGS"/score_*.txt 2>/dev/null | grep -E "successes" | tee "$LOGS/summary.txt" | tee -a "$LOG"
