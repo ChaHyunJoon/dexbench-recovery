@@ -27,7 +27,41 @@ runpy.run_path(a.modality)
 
 from gr00t.data.embodiment_tags import EmbodimentTag  # noqa: E402
 from gr00t.policy.gr00t_policy import Gr00tPolicy  # noqa: E402
+from gr00t.policy import server_client  # noqa: E402
 from gr00t.policy.server_client import PolicyServer  # noqa: E402
+
+
+def _legacy_to_bytes(data):
+    """Replies in the wire format of Isaac-GR00T 23ace64, the client DexBench pins in the sim image.
+
+    708617f's server encodes arrays with msgpack_numpy and marks ModalityConfig "__ModalityConfig__"; the 23ace64
+    client knows only "__ndarray_class__" (np.save bytes) and "__ModalityConfig_class__", and so got plain dicts.
+    Requests need nothing: 708617f's decoder still reads the 23ace64 array format.
+    """
+    import io
+
+    import msgpack
+    import numpy as np
+    from gr00t.data.types import ModalityConfig
+    from gr00t.data.utils import to_json_serializable
+
+    def enc(obj):
+        if isinstance(obj, ModalityConfig):
+            return {"__ModalityConfig_class__": True, "as_json": to_json_serializable(obj)}
+        if isinstance(obj, np.ndarray):
+            if obj.dtype.hasobject:
+                raise TypeError(f"refusing to send an object-dtype array (shape {obj.shape})")
+            buf = io.BytesIO()
+            np.save(buf, obj, allow_pickle=False)
+            return {"__ndarray_class__": True, "as_npy": buf.getvalue()}
+        if isinstance(obj, np.generic):
+            return obj.item()
+        return obj
+
+    return msgpack.packb(data, default=enc)
+
+
+server_client.MsgSerializer.to_bytes = staticmethod(_legacy_to_bytes)
 
 t0 = time.time()
 policy = Gr00tPolicy(embodiment_tag=EmbodimentTag.resolve("new_embodiment"), model_path=a.model_path,
